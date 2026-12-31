@@ -20,7 +20,64 @@ class TestApi with Requests {
   @override
   final Map<String, String>? defaultHeaders;
 
-  TestApi({this.client, this.gateway = 'api.example.com', this.defaultHeaders});
+  /// A [MockClient]'s verbs, stubbed as the tests stub them, are what [send]
+  /// answers with ([Verbs]).
+  TestApi({http.Client? client, this.gateway = 'api.example.com', this.defaultHeaders})
+      : client = switch (client) {
+          final MockClient mock => Verbs(mock),
+          _ => client,
+        };
+}
+
+/// A client whose [send] goes to [mock]'s verb of the request's method, and
+/// honours an [http.Abortable]'s trigger as `IOClient` does: aborted before
+/// it answers, it throws [http.RequestAbortedException].
+class Verbs extends http.BaseClient {
+  Verbs(this.mock);
+
+  final MockClient mock;
+
+  /// The abort triggers of the requests sent, in order.
+  final triggers = <Future<void>?>[];
+
+  /// Whether each request's abort fired.
+  final aborted = <bool>[];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final http.Request(:method, :url, :headers, :body) = request as http.Request;
+    final trigger = switch (request) {
+      http.Abortable(:final abortTrigger) => abortTrigger,
+      _ => null,
+    };
+    triggers.add(trigger);
+    final index = aborted.length;
+    aborted.add(false);
+    final answer = switch (method) {
+      'GET' => mock.get(url, headers: headers),
+      'POST' => mock.post(url, headers: headers, body: body),
+      'PUT' => mock.put(url, headers: headers, body: body),
+      'PATCH' => mock.patch(url, headers: headers, body: body),
+      'DELETE' => mock.delete(url, headers: headers),
+      'HEAD' => mock.head(url, headers: headers),
+      _ => throw UnsupportedError(method),
+    };
+    final abort = Completer<http.Response>();
+    unawaited(
+      trigger?.then((_) {
+        aborted[index] = true;
+        if (!abort.isCompleted) abort.completeError(http.RequestAbortedException(url));
+      }),
+    );
+    final response = await Future.any([answer, abort.future]);
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      request: response.request ?? request,
+      reasonPhrase: response.reasonPhrase,
+    );
+  }
 }
 
 class TimedApi extends TestApi {
@@ -1137,12 +1194,28 @@ void main() {
   });
 
   group('requestTimeout', () {
-    test('a request that never answers is given up on once its time runs out', () async {
+    test('a request that never answers is aborted once its time runs out', () async {
       final client = MockClient();
       when(client.get(any, headers: anyNamed('headers'))).thenAnswer((_) => Completer<http.Response>().future);
       final api = TimedApi(client: client, requestTimeout: const Duration(milliseconds: 20));
 
       await expectLater(api.get('/slow'), throwsA(isA<TimeoutException>()));
+
+      final verbs = api.client! as Verbs;
+      expect(verbs.aborted, [true], reason: 'the request itself aborted, not only no longer waited on');
+    });
+
+    test('a request answered in time is never aborted', () async {
+      final client = MockClient();
+      when(client.get(any, headers: anyNamed('headers'))).thenAnswer(
+        (_) async => http.Response('{}', 200, request: http.Request('GET', Uri.https('api.example.com', '/'))),
+      );
+      final api = TimedApi(client: client, requestTimeout: const Duration(milliseconds: 50));
+
+      await api.get('/fast');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect((api.client! as Verbs).aborted, [false], reason: 'its timer let go as it answered');
     });
 
     test('a write that never answers is given up on too', () async {

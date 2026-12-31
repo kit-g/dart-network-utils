@@ -101,20 +101,40 @@ abstract mixin class Requests {
   /// refusal turned into a domain type is not asked again, a 5xx is.
   Exception failure(NetworkException exception) => exception;
 
-  /// How long a request may take before it is given up on: a server, or a
+  /// How long a request may take before it is aborted: a server, or a
   /// half-open socket, that never answers would otherwise keep its caller
-  /// waiting for good. Run out, the call throws a [TimeoutException]; the
-  /// retry after a reauthentication gets the same time of its own.
+  /// waiting for good. Run out, the request is aborted (an `IOClient`
+  /// closes its connection) and the call throws a [TimeoutException]; the
+  /// retry after a reauthentication gets the same time of its own. The
+  /// server may still have read it before the abort, so what is sent must
+  /// be safe to send again.
   ///
   /// Sixty seconds by default. Override it for a client that needs another,
   /// or [Duration.zero] for none.
   Duration get requestTimeout => const Duration(seconds: 60);
 
-  /// [request], given up on once [requestTimeout] runs out.
-  Future<http.Response> _timed(Future<http.Response> request) {
+  /// [method] on [url], sent as an [http.AbortableRequest] whose abort fires
+  /// once [requestTimeout] runs out, through [client] or a client of its own
+  /// for this request alone.
+  Future<http.Response> _send(String method, Uri url, {Map<String, String>? headers, String? body}) async {
     final limit = requestTimeout;
-    if (limit <= Duration.zero) return request;
-    return request.timeout(limit);
+    final abort = Completer<void>();
+    final timer = switch (limit > Duration.zero) {
+      true => Timer(limit, abort.complete),
+      false => null,
+    };
+    final request = http.AbortableRequest(method, url, abortTrigger: abort.future);
+    request.headers.addAll({...?headers, ...?defaultHeaders});
+    if (body != null) request.body = body;
+    final sender = client ?? http.Client();
+    try {
+      return await http.Response.fromStream(await sender.send(request));
+    } on http.RequestAbortedException {
+      throw TimeoutException('$method ${url.path} gave no answer in $limit', limit);
+    } finally {
+      timer?.cancel();
+      if (client == null) sender.close();
+    }
   }
 
   /// Async callback to attempt reauthentication on 401.
@@ -250,57 +270,37 @@ abstract mixin class Requests {
 
   Future<Response> get(String endpoint, {Map<String, String>? headers, Map<String, dynamic>? query}) {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
-    Future<http.Response> doRequest() =>
-        _timed((client?.get ?? http.get)(url, headers: {...?headers, ...?defaultHeaders}));
+    Future<http.Response> doRequest() => _send('GET', url, headers: headers);
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 
   Future<Response> post(String endpoint, {Map<String, String>? headers, Json? body, Map<String, dynamic>? query}) {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
-
-    Future<http.Response> doRequest() {
-      return _timed(
-          (client?.post ?? http.post)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body)));
-    }
-
+    Future<http.Response> doRequest() => _send('POST', url, headers: headers, body: jsonEncode(body));
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 
   Future<Response> put(String endpoint, {Map<String, String>? headers, Json? body}) {
     final url = Uri.https(gateway, endpoint);
-
-    Future<http.Response> doRequest() {
-      return _timed((client?.put ?? http.put)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body)));
-    }
-
+    Future<http.Response> doRequest() => _send('PUT', url, headers: headers, body: jsonEncode(body));
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 
   Future<Response> patch(String endpoint, {Map<String, String>? headers, Json? body}) {
     final url = Uri.https(gateway, endpoint);
-
-    Future<http.Response> doRequest() {
-      return _timed(
-          (client?.patch ?? http.patch)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body)));
-    }
-
+    Future<http.Response> doRequest() => _send('PATCH', url, headers: headers, body: jsonEncode(body));
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 
   Future<Response> delete(String endpoint, {Map<String, String>? headers, Map<String, dynamic>? query}) {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
-
-    Future<http.Response> doRequest() {
-      return _timed((client?.delete ?? http.delete)(url, headers: {...?headers, ...?defaultHeaders}));
-    }
-
+    Future<http.Response> doRequest() => _send('DELETE', url, headers: headers);
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 
   Future<Response> head(String endpoint, {Map<String, String>? headers, Map<String, dynamic>? query}) {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
-    Future<http.Response> doRequest() =>
-        _timed((client?.head ?? http.head)(url, headers: {...?headers, ...?defaultHeaders}));
+    Future<http.Response> doRequest() => _send('HEAD', url, headers: headers);
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 }
