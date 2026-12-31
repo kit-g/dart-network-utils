@@ -1,11 +1,18 @@
 ## 0.8.0
 
-- `Requests.requestTimeout`: how long a request may take before it is given
-  up on, 60 seconds by default. A server, or a half-open socket, that never
-  answers no longer keeps its caller waiting for good: run out, the call
-  throws a `TimeoutException`. The retry after a reauthentication gets the
-  same time of its own. Override it for another, or `Duration.zero` for
-  none.
+- `Requests.requestTimeout`: how long a request may take before it is
+  aborted, 60 seconds by default. Every verb now goes out as an
+  `http.AbortableRequest` whose `abortTrigger` fires at the timeout: an
+  `IOClient` closes the connection, so a half-open socket is let go rather
+  than left to deliver the request later, and the call throws a
+  `TimeoutException`. The retry after a reauthentication gets the same time
+  of its own. Override it for another, or `Duration.zero` for none. The
+  server may still have read a request before its abort: what is sent must
+  be safe to send again.
+- Requires `http` 1.7.0, which closes the connection of a request aborted
+  before its body is read.
+- Each verb now sends through `client.send`: a client that overrides `get`,
+  `post` and so on, rather than `send`, no longer sees the calls there.
 
 ## 0.7.0
 
