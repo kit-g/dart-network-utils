@@ -101,6 +101,22 @@ abstract mixin class Requests {
   /// refusal turned into a domain type is not asked again, a 5xx is.
   Exception failure(NetworkException exception) => exception;
 
+  /// How long a request may take before it is given up on: a server, or a
+  /// half-open socket, that never answers would otherwise keep its caller
+  /// waiting for good. Run out, the call throws a [TimeoutException]; the
+  /// retry after a reauthentication gets the same time of its own.
+  ///
+  /// Sixty seconds by default. Override it for a client that needs another,
+  /// or [Duration.zero] for none.
+  Duration get requestTimeout => const Duration(seconds: 60);
+
+  /// [request], given up on once [requestTimeout] runs out.
+  Future<http.Response> _timed(Future<http.Response> request) {
+    final limit = requestTimeout;
+    if (limit <= Duration.zero) return request;
+    return request.timeout(limit);
+  }
+
   /// Async callback to attempt reauthentication on 401.
   /// Return `true` if reauthentication succeeded and the request should be retried.
   Future<bool> Function()? onReauthenticate;
@@ -234,7 +250,8 @@ abstract mixin class Requests {
 
   Future<Response> get(String endpoint, {Map<String, String>? headers, Map<String, dynamic>? query}) {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
-    Future<http.Response> doRequest() => (client?.get ?? http.get)(url, headers: {...?headers, ...?defaultHeaders});
+    Future<http.Response> doRequest() =>
+        _timed((client?.get ?? http.get)(url, headers: {...?headers, ...?defaultHeaders}));
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 
@@ -242,7 +259,8 @@ abstract mixin class Requests {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
 
     Future<http.Response> doRequest() {
-      return (client?.post ?? http.post)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body));
+      return _timed(
+          (client?.post ?? http.post)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body)));
     }
 
     return doRequest().then((r) => _processWithRetry(r, doRequest));
@@ -252,7 +270,7 @@ abstract mixin class Requests {
     final url = Uri.https(gateway, endpoint);
 
     Future<http.Response> doRequest() {
-      return (client?.put ?? http.put)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body));
+      return _timed((client?.put ?? http.put)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body)));
     }
 
     return doRequest().then((r) => _processWithRetry(r, doRequest));
@@ -262,7 +280,8 @@ abstract mixin class Requests {
     final url = Uri.https(gateway, endpoint);
 
     Future<http.Response> doRequest() {
-      return (client?.patch ?? http.patch)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body));
+      return _timed(
+          (client?.patch ?? http.patch)(url, headers: {...?headers, ...?defaultHeaders}, body: jsonEncode(body)));
     }
 
     return doRequest().then((r) => _processWithRetry(r, doRequest));
@@ -272,7 +291,7 @@ abstract mixin class Requests {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
 
     Future<http.Response> doRequest() {
-      return (client?.delete ?? http.delete)(url, headers: {...?headers, ...?defaultHeaders});
+      return _timed((client?.delete ?? http.delete)(url, headers: {...?headers, ...?defaultHeaders}));
     }
 
     return doRequest().then((r) => _processWithRetry(r, doRequest));
@@ -280,7 +299,8 @@ abstract mixin class Requests {
 
   Future<Response> head(String endpoint, {Map<String, String>? headers, Map<String, dynamic>? query}) {
     final url = Uri.https(gateway, endpoint, query?.map(_cast));
-    Future<http.Response> doRequest() => (client?.head ?? http.head)(url, headers: {...?headers, ...?defaultHeaders});
+    Future<http.Response> doRequest() =>
+        _timed((client?.head ?? http.head)(url, headers: {...?headers, ...?defaultHeaders}));
     return doRequest().then((r) => _processWithRetry(r, doRequest));
   }
 }
