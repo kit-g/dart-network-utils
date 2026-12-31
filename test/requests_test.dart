@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -20,6 +21,13 @@ class TestApi with Requests {
   final Map<String, String>? defaultHeaders;
 
   TestApi({this.client, this.gateway = 'api.example.com', this.defaultHeaders});
+}
+
+class TimedApi extends TestApi {
+  @override
+  final Duration requestTimeout;
+
+  TimedApi({super.client, required this.requestTimeout});
 }
 
 class ThrowingApi extends TestApi {
@@ -1125,6 +1133,59 @@ void main() {
     test('route words and numeric ids', () {
       const e = NetworkException(statusCode: 404, method: 'DELETE', path: '/v1/template-folders/42');
       expect(e.endpoint, '/v1/template-folders/{id}');
+    });
+  });
+
+  group('requestTimeout', () {
+    test('a request that never answers is given up on once its time runs out', () async {
+      final client = MockClient();
+      when(client.get(any, headers: anyNamed('headers'))).thenAnswer((_) => Completer<http.Response>().future);
+      final api = TimedApi(client: client, requestTimeout: const Duration(milliseconds: 20));
+
+      await expectLater(api.get('/slow'), throwsA(isA<TimeoutException>()));
+    });
+
+    test('a write that never answers is given up on too', () async {
+      final client = MockClient();
+      when(
+        client.post(any, headers: anyNamed('headers'), body: anyNamed('body')),
+      ).thenAnswer((_) => Completer<http.Response>().future);
+      final api = TimedApi(client: client, requestTimeout: const Duration(milliseconds: 20));
+
+      await expectLater(api.post('/slow', body: {'a': 1}), throwsA(isA<TimeoutException>()));
+    });
+
+    test('an answer in time is the answer', () async {
+      final client = MockClient();
+      when(client.get(any, headers: anyNamed('headers'))).thenAnswer(
+        (_) async =>
+            http.Response('{"ok": true}', 200, request: http.Request('GET', Uri.https('api.example.com', '/'))),
+      );
+      final api = TimedApi(client: client, requestTimeout: const Duration(seconds: 5));
+
+      final (json, status) = await api.get('/fast');
+
+      expect(status, 200);
+      expect(json, {'ok': true});
+    });
+
+    test('no timeout at all with a zero one', () async {
+      final client = MockClient();
+      final answer = Completer<http.Response>();
+      when(client.get(any, headers: anyNamed('headers'))).thenAnswer((_) => answer.future);
+      final api = TimedApi(client: client, requestTimeout: Duration.zero);
+      var done = false;
+      unawaited(api.get('/slow').then((_) => done = true));
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(done, isFalse);
+      answer.complete(http.Response('{}', 200, request: http.Request('GET', Uri.https('api.example.com', '/'))));
+      await Future<void>.delayed(Duration.zero);
+      expect(done, isTrue);
+    });
+
+    test('sixty seconds unless a client says otherwise', () {
+      expect(TestApi().requestTimeout, const Duration(seconds: 60));
     });
   });
 }

@@ -1,3 +1,12 @@
+## 0.8.0
+
+- `Requests.requestTimeout`: how long a request may take before it is given
+  up on, 60 seconds by default. A server, or a half-open socket, that never
+  answers no longer keeps its caller waiting for good: run out, the call
+  throws a `TimeoutException`. The retry after a reauthentication gets the
+  same time of its own. Override it for another, or `Duration.zero` for
+  none.
+
 ## 0.7.0
 
 - `Requests.failure(NetworkException) → Exception`: what a `NetworkException`
